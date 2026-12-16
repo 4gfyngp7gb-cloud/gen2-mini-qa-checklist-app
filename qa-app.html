@@ -409,7 +409,7 @@
 
   /* the parts of a split QA: QA2 has one kiosk whose serial cannot be changed (QA1 has a comment box too: it is added to the QA2 comment) */
   html[data-mode="qa2"] #btn-add-serial, html[data-mode="qa2"] #btn-remove-serial { display: none !important; }
-  /* a QA1 takes up to 10 kiosks: their serial numbers stand two by two, so that the left side stays short */
+  /* a QA1 takes any number of kiosks: their serial numbers stand two by two, so that the left side stays short */
   html[data-mode="qa1"] #serial-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem 0.6rem; }
   html[data-mode="qa1"] #serial-inputs > div { margin-top: 0 !important; min-width: 0; }
   html[data-mode="qa1"] #serial-inputs > div:first-child { grid-column: 1 / -1; }
@@ -618,7 +618,7 @@
       </main>
       </div><!-- /qa-shell -->
 
-      <p class="mt-8 text-center text-[12px] text-graphite-500">Version 2026-11-19.3</p>
+      <p class="mt-8 text-center text-[12px] text-graphite-500">Version 2026-12-16.3</p>
 
       <!-- Discard confirmation -->
       <div id="discard-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="discard-modal-title">
@@ -639,7 +639,19 @@
         </div>
       </div>
 
-      <!-- Screw confirmation modal (PMS / Housing) -->
+      <!-- Before Covers installation: remove the stickers -->
+      <div id="sticker-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="sticker-modal-title">
+        <div class="w-full max-w-sm rounded-lg border border-graphite-700 bg-graphite-900 p-5 shadow-xl">
+          <h3 id="sticker-modal-title" class="text-base font-semibold text-graphite-100">Covers installation</h3>
+          <p class="mt-2 text-base font-semibold text-graphite-100">Remove the stickers.</p>
+          <div class="mt-5 flex gap-2">
+            <button id="sticker-modal-later" type="button" class="flex-1 rounded-md border border-graphite-600 px-4 py-2.5 text-sm font-semibold text-graphite-300 transition hover:border-graphite-400">Not yet</button>
+            <button id="sticker-modal-confirm" type="button" class="flex-1 rounded-md bg-leaf-500 px-4 py-2.5 text-sm font-semibold text-graphite-950 transition hover:bg-leaf-600">Done, removed</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Screw confirmation modal (PMS / Covers installation) -->
       <div id="screw-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/70 p-4">
         <div class="w-full max-w-sm rounded-lg border border-graphite-700 bg-graphite-900 p-5 shadow-xl">
           <h3 id="screw-modal-title" class="text-base font-semibold text-graphite-100">Screw check</h3>
@@ -880,8 +892,9 @@
   // The window is put up at once when the early decision in the <head> said so (without waiting for the Apps Script).
   if (document.documentElement.classList.contains("gate-pending")) askForAccessCode();
   const DRAFTS_KEY = "qaChecklistDrafts_v1";
-  // How many kiosks one QA takes: a QA1 (the restart rounds) up to 10 at once, the other kinds up to 5.
-  const SERIAL_COUNT = new URLSearchParams(window.location.search).get("mode") === "qa1" ? 10 : 5;
+  // How many kiosks one QA takes: a QA1 (the restart rounds) any number at once (100 is only a safety cap, far more
+  // than the desk holds), the other kinds up to 5.
+  const SERIAL_COUNT = new URLSearchParams(window.location.search).get("mode") === "qa1" ? 100 : 5;
 
   // The draft currently open in the wizard, if any. Every unfinished
   // inspection is saved under its own id, so starting a new one never
@@ -1016,6 +1029,11 @@
         "Connector board",
         "Fan cables",
         "Fan (2x) + Jetson (spinning quietly?)",
+      ],
+    },
+    6: {
+      title: "Covers installation", // a popup asks to remove the stickers before this section starts
+      items: [
         "Computer box installation",
         "Cable cover installation",
         "Connector cover installation",
@@ -1028,7 +1046,7 @@
   // THE PART OF THE QA THIS PAGE IS FOR  (?mode=qa1  |  ?mode=qa2  |  nothing = a full QA, every check in one go, as before)
   //   QA1: the restart rounds (Round 1 and Round 2), for several kiosks at once.
   //   QA2: every other check, for ONE kiosk whose serial comes from QA1 (?serial=...) and cannot be changed.
-  // The answers always have the same shape (all four sections, all 54 checks); the checks that are not part of this
+  // The answers always have the same shape (all five sections, every check); the checks that are not part of this
   // QA are simply not shown and not counted. Everything that skips a hidden row skips them too.
   // ---------------------------------------------------------------------
   const URL_PARAMS = new URLSearchParams(window.location.search);
@@ -1608,19 +1626,23 @@
   const matrixRoot = document.getElementById("matrix-root");
   matrixRoot.addEventListener("click", (e) => {
     if (e.target.closest("[data-confirm-pms-now]")) openScrewModal("4");
+    if (e.target.closest("[data-stickers-now]")) openStickerModal();
   });
 
   // ---------------------------------------------------------------------
-  // SCREW CONFIRMATION (PMS + Housing) — a popup asks "are all the screws
+  // SCREW CONFIRMATION (PMS + Covers installation) — a popup asks "are all the screws
   // tightened?" at a set moment of each section, once it has happened for
   // every active kiosk:
-  //   - PMS:     once the whole section is answered (its last check is "Glass screws").
-  //   - Housing: once the whole section is answered.
+  //   - PMS:                 once the whole section is answered (its last check is "Glass screws").
+  //   - Covers installation: once the whole section is answered, i.e. right after its last check, "ESD check".
+  // (Housing has no screw check of its own: its covers are screwed on in Covers installation.)
   // Submit stays blocked for that section until it's confirmed.
   // ---------------------------------------------------------------------
-  const SCREW_CHECK_STEPS = ["4", "5"]; // PMS, Housing
-  let screwsConfirmed = { 4: false, 5: false };
-  let screwCheckWasDue = { 4: false, 5: false };
+  const SCREW_CHECK_STEPS = ["4", "6"]; // PMS, Covers installation
+  let screwsConfirmed = { 4: false, 6: false };
+  let screwCheckWasDue = { 4: false, 6: false };
+  const COVERS_STEP = "6";      // Covers installation: the stickers have to be removed before it starts
+  let stickersRemoved = false;
   let screwModalStep = null;
 
   const screwModal = document.getElementById("screw-modal");
@@ -1663,8 +1685,9 @@
   }
 
   function resetScrewConfirmations() {
-    screwsConfirmed = { 4: false, 5: false };
-    screwCheckWasDue = { 4: false, 5: false };
+    screwsConfirmed = { 4: false, 6: false };
+    screwCheckWasDue = { 4: false, 6: false };
+    stickersRemoved = false; // (the stickers popup of Covers installation comes again too)
   }
 
   // Locks the Housing section (visually and functionally) until the PMS
@@ -1691,7 +1714,7 @@
 
   // True while the screw popup or the discard confirmation is on screen.
   function modalIsOpen() {
-    return !screwModal.classList.contains("hidden") || !document.getElementById("discard-modal").classList.contains("hidden");
+    return !screwModal.classList.contains("hidden") || !document.getElementById("discard-modal").classList.contains("hidden") || !document.getElementById("sticker-modal").classList.contains("hidden");
   }
 
   function openScrewModal(step) {
@@ -1765,6 +1788,50 @@
     if (confirmedStep) focusAfterScrewModal(confirmedStep);
   });
 
+  // ---------------------------------------------------------------------
+  // STICKERS — before Covers installation starts, a popup says "Remove the stickers." The section stays locked
+  // until it is answered with "Done, removed". It comes up by itself when Housing is finished,
+  // and whenever someone tries to answer a Covers installation check before that.
+  // ---------------------------------------------------------------------
+  const coversLocked = () => SECTION_KEYS.indexOf(COVERS_STEP) !== -1 && !stickersRemoved;
+  function openStickerModal() {
+    if (!coversLocked() || modalIsOpen()) return;
+    const m = document.getElementById("sticker-modal");
+    m.classList.remove("hidden");
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    document.getElementById("sticker-modal-confirm").focus();
+  }
+  function closeStickerModal() { document.getElementById("sticker-modal").classList.add("hidden"); }
+  // due once Housing is answered on every kiosk
+  function maybeAskStickers() {
+    if (coversLocked() && isSectionComplete("5")) openStickerModal();
+  }
+  function updateCoversLockUI() {
+    const card = matrixRoot.querySelector(`[data-section-card="${COVERS_STEP}"]`);
+    if (!card) return;
+    const locked = coversLocked();
+    const banner = card.querySelector("[data-covers-lock]");
+    const table = card.querySelector("[data-housing-table]");
+    if (banner) banner.classList.toggle("hidden", !locked);
+    if (table) {
+      table.classList.toggle("opacity-40", locked);
+      table.querySelectorAll(".qa-row").forEach((row) => { row.tabIndex = locked ? -1 : 0; });
+    }
+  }
+  document.getElementById("sticker-modal-confirm").addEventListener("click", () => {
+    stickersRemoved = true;
+    closeStickerModal();
+    updateCoversLockUI();
+    saveDraft();
+    const k = activeKioskIndices().find((kk) => kioskAnswers[kk][COVERS_STEP][0] === null);
+    if (k !== undefined) focusCell(k, COVERS_STEP, 0);
+  });
+  document.getElementById("sticker-modal-later").addEventListener("click", closeStickerModal);
+  document.getElementById("sticker-modal").addEventListener("keydown", (e) => {
+    e.stopPropagation(); // the keys must not reach the checks behind the popup
+    if (e.key === "Escape") { e.preventDefault(); closeStickerModal(); }
+  });
+
   // Called after every answer — pops the modal the moment the check becomes
   // due (see above), not on every later click.
   function maybeShowScrewConfirm(step) {
@@ -1803,6 +1870,7 @@
 
   function setCell(k, step, idx, value) {
     if (step === "5" && isHousingLocked()) return;
+    if (step === COVERS_STEP && coversLocked()) { openStickerModal(); return; } // the stickers come first
     kioskAnswers[k][step][idx] = value;
     const cell = document.querySelector(`.qa-row[data-kiosk="${k}"][data-step="${step}"][data-index="${idx}"]`);
     if (cell) {
@@ -1822,6 +1890,7 @@
     if (step === ROUND_STEP) updateRound2Visibility();
     document.getElementById("submit-error").classList.add("hidden");
     maybeShowScrewConfirm(step);
+    if (step === "5") maybeAskStickers(); // Housing just finished: Covers installation is next
     saveDraft();
   }
 
@@ -1842,6 +1911,9 @@
         const nextStep = SECTION_KEYS[secPos + 1];
         if (nextStep === "5" && isHousingLocked()) {
           idx = items.length - 1; // stay put — Housing is locked until PMS is confirmed
+        } else if (nextStep === COVERS_STEP && coversLocked()) {
+          idx = items.length - 1; // stay put — the stickers popup comes first
+          openStickerModal();
         } else {
           focusCell(k, nextStep, 0);
           return;
@@ -2030,6 +2102,7 @@
     const kiosks = activeKioskIndices();
     for (const step of SECTION_KEYS) {
       if (step === "5" && isHousingLocked()) continue;
+      if (step === COVERS_STEP && coversLocked()) continue;
       const n = CHECKLISTS[step].items.length;
       for (let idx = 0; idx < n; idx++) {
         if (isRowHidden(step, idx)) continue;
@@ -2047,6 +2120,9 @@
       revealAndFocus(document.querySelector(`.qa-row[data-kiosk="${t.k}"][data-step="${t.step}"][data-index="${t.idx}"]`));
     } else if (isHousingLocked()) {
       goToSection("5"); // everything else is done: Housing is waiting for the PMS screw confirmation
+    } else if (coversLocked()) {
+      goToSection(COVERS_STEP); // everything else is done: Covers installation is waiting for the stickers
+      openStickerModal();
     }
   }
 
@@ -2491,6 +2567,11 @@
                  <p class="text-sm text-graphite-200">Confirm the PMS screws before continuing to Housing.</p>
                  <button type="button" data-confirm-pms-now class="flex-shrink-0 rounded-md bg-fail px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90">Confirm now</button>
                </div>`
+            : step === "6"
+            ? `<div data-covers-lock class="mt-3 hidden flex items-center justify-between gap-3 rounded-md border border-graphite-600 bg-graphite-800 p-3">
+                 <p class="text-sm text-graphite-200">Remove the stickers before starting Covers installation.</p>
+                 <button type="button" data-stickers-now class="flex-shrink-0 rounded-md bg-leaf-500 px-3 py-1.5 text-xs font-semibold text-graphite-950 transition hover:bg-leaf-600">Start</button>
+               </div>`
             : ""
         }
         <div class="matrix-wrap mt-4 -mx-4 sm:mx-0" data-housing-table>
@@ -2568,6 +2649,7 @@
     paintAllRows();
     setupScrollFades();
     updateHousingLockUI();
+    updateCoversLockUI();
     applyCollapseAll(); // sections that are already complete (a resumed draft) start collapsed
     updateProgress();
   }
@@ -2674,7 +2756,7 @@
     btnSubmit.textContent = SUBMIT_LABEL;
     document.getElementById("mode-top").hidden = false;
     document.getElementById("mode-note").innerHTML = MODE === "qa1"
-      ? "<strong>QA1 · restart rounds and the Connector board power button test.</strong> Several kiosks together (up to 10). When you submit, every kiosk here waits for its own <strong>QA2</strong>. Round 2 opens next to Round 1 once Round 1 is done for all kiosks."
+      ? "<strong>QA1 · restart rounds and the Connector board power button test.</strong> Any number of kiosks together. When you submit, every kiosk here waits for its own <strong>QA2</strong>. Round 2 opens next to Round 1 once Round 1 is done for all kiosks."
       : "<strong>QA2 · every other check</strong>, for this one kiosk. Its restart rounds and the power button test were done in QA1.";
   }
 
@@ -3078,8 +3160,8 @@
   // Answers are kept by POSITION, so a draft saved with an older checklist would have every answer slip
   // onto the wrong check. Every draft says which edition of the checklist it was saved with; an older one
   // (no edition number) is carried over by NAME. Editions: 0 = before "USB ports test", 1 = with it,
-  // 2 = PMS and Housing reworked (this one).
-  const CHECKLIST_VERSION = 2;
+  // 2 = PMS and Housing reworked, 3 = the last five Housing checks became "Covers installation" (this one).
+  const CHECKLIST_VERSION = 3;
   const LEGACY_FUNCTIONAL_COUNT = 26; // the Functional list of edition 0
   const LEGACY_V1_ITEMS = {
     "4": [
@@ -3095,6 +3177,27 @@
   };
   const RENAMED_CHECKS = [{ from: "Fan (2x) + Jetson", to: "Fan (2x) + Jetson (spinning quietly?)" }];
   const formerNameOf = (label) => { let from = label; RENAMED_CHECKS.forEach((r) => { if (r.to === label) from = r.from; }); return from; };
+
+  // Housing as it was in edition 2; its last five checks are "Covers installation" (section 6) since edition 3.
+  const LEGACY_V2_HOUSING = [
+    "Housing damage", "Protector fit / damage", "Protector screws", "Grounding wire", "Camera cables", "LED cables",
+    "Connector board", "Fan cables", "Fan (2x) + Jetson (spinning quietly?)", "Computer box installation",
+    "Cable cover installation", "Connector cover installation", "Connector cover fit", "ESD check",
+  ];
+  // An older draft keeps the covers answers at the end of Housing: move them, by name, into section 6.
+  function upgradeToCovers(set) {
+    let h = set["5"];
+    if (!Array.isArray(h) || Array.isArray(set["6"])) return;
+    if (h.length === LEGACY_V1_ITEMS["5"].length) { // edition 1: first into the edition-2 Housing list
+      const byName = {};
+      LEGACY_V1_ITEMS["5"].forEach((label, i) => { byName[label] = h[i]; });
+      h = LEGACY_V2_HOUSING.map((label) => (byName[formerNameOf(label)] === undefined ? null : byName[formerNameOf(label)]));
+    }
+    if (h.length !== LEGACY_V2_HOUSING.length) return;
+    const byName = {};
+    LEGACY_V2_HOUSING.forEach((label, i) => { byName[label] = h[i]; });
+    ["5", "6"].forEach((step) => { set[step] = CHECKLISTS[step].items.map((label) => (byName[label] === undefined ? null : byName[label])); });
+  }
 
   function upgradeLegacyAnswers(step, list, version) {
     if (version === CHECKLIST_VERSION) return list;
@@ -3128,6 +3231,7 @@
     for (let k = 0; k < kioskCount; k++) {
       const restored = draft.kioskAnswers && draft.kioskAnswers[k];
       kioskAnswers[k] = restored ? restored : freshAnswerSet();
+      if (draft.checklistVersion !== CHECKLIST_VERSION) upgradeToCovers(kioskAnswers[k]);
       ALL_STEPS.forEach((step) => {
         // Make every list exactly as long as the current checklist, with only
         // "pass" / "fail" / null in it (a copy from an older version may differ).
@@ -3152,6 +3256,9 @@
     SCREW_CHECK_STEPS.forEach((step) => {
       screwCheckWasDue[step] = isScrewCheckDue(step);
     });
+    // Covers installation already begun in this draft: the stickers were removed then
+    stickersRemoved = activeKioskIndices().some((k) => (kioskAnswers[k][COVERS_STEP] || []).some((v) => v !== null));
+    updateCoversLockUI();
 
     window.scrollTo({ top: 0, behavior: "smooth" });
     draftStatus = "active";
